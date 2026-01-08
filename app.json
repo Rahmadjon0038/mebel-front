@@ -1,0 +1,47 @@
+{
+  "expo": {
+    "name": "Chat App",
+    "slug": "chat-app",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "userInterfaceStyle": "light",
+    "newArchEnabled": true,
+
+    "splash": {
+      "image": "./assets/icon.png",
+      "resizeMode": "contain",
+      "backgroundColor": "#007AFF"
+    },
+
+    "ios": {
+      "supportsTablet": true,
+      "bundleIdentifier": "uz.chatapp.app",
+      "icon": "./assets/icon.png"
+    },
+
+    "android": {
+      "package": "uz.chatapp.app",
+      "versionCode": 1,
+
+      "icon": "./assets/icon.png",
+
+      "adaptiveIcon": {
+        "foregroundImage": "./assets/adaptive-icon.png",
+        "backgroundColor": "#007AFF"
+      },
+
+      "permissions": ["INTERNET", "ACCESS_NETWORK_STATE"],
+      "softwareKeyboardLayoutMode": "resize"
+    },
+
+    "web": {
+      "favicon": "./assets/favicon.png"
+    },
+
+    "extra": {
+      "eas": {
+        "projectId": "44ecd334-b9af-4940-a0cd-e5c09a630817"
+      }
+    }
+  }
+}
