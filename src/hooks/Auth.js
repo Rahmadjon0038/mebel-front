@@ -1,161 +1,99 @@
-import { useMutation, useQuery } from "@tanstack/react-query";
-import axios from "axios";
+import { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
-const register = async (registerData) => {
-    const response = await axios.post('http://192.168.0.64:4000/api/auth/register', registerData);
-    return response.data
-}
+const STORAGE_KEYS = {
+	token: '@mebel/token',
+	user: '@mebel/user',
+};
 
-const login = async (loginData) => {
-    const response = await axios.post('http://192.168.0.64:4000/api/auth/login', loginData);
-    return response.data
-}
+const AuthContext = createContext(null);
 
-const getProfile = async () => {
-    const token = await AsyncStorage.getItem('token');
-    const response = await axios.get('http://192.168.0.64:4000/api/auth/profile', {
-        headers: {
-            Authorization: `Bearer ${token}`
-        }
-    });
-    return response.data;
-}
+const safeParseJson = (value) => {
+	if (typeof value !== 'string') {
+		return null;
+	}
+	try {
+		return JSON.parse(value);
+	} catch (error) {
+		console.warn('AUTH_JSON_PARSE_FAILED', error);
+		return null;
+	}
+};
 
-const getChats = async () => {
-    const token = await AsyncStorage.getItem('token');
-    const response = await axios.get('http://192.168.0.64:4000/api/chats', {
-        headers: {
-            Authorization: `Bearer ${token}`
-        }
-    });
-    return response.data;
-}
+export const AuthProvider = ({ children }) => {
+	const [user, setUser] = useState(null);
+	const [token, setToken] = useState(null);
+	const [isBootstrapping, setIsBootstrapping] = useState(true);
 
-const createChat = async (targetUsername) => {
-    const token = await AsyncStorage.getItem('token');
-    const response = await axios.post('http://192.168.0.64:4000/api/chats/create', 
-        { targetUsername },
-        {
-            headers: {
-                Authorization: `Bearer ${token}`
-            }
-        }
-    );
-    return response.data;
-}
+	useEffect(() => {
+		const bootstrap = async () => {
+			try {
+				const entries = await AsyncStorage.multiGet([
+					STORAGE_KEYS.token,
+					STORAGE_KEYS.user,
+				]);
+				const storedToken = entries.find(([key]) => key === STORAGE_KEYS.token)?.[1];
+				const storedUser = entries.find(([key]) => key === STORAGE_KEYS.user)?.[1];
 
-const getChatDetails = async (chatId) => {
-    const token = await AsyncStorage.getItem('token');
-    const response = await axios.get(`http://192.168.0.64:4000/api/chats/${chatId}`, {
-        headers: {
-            Authorization: `Bearer ${token}`
-        }
-    });
-    return response.data;
-}
+				if (storedToken && storedUser) {
+					setToken(storedToken);
+					setUser(safeParseJson(storedUser));
+				}
+			} catch (error) {
+				console.warn('AUTH_BOOTSTRAP_FAILED', error);
+			} finally {
+				setIsBootstrapping(false);
+			}
+		};
 
-const getChatMessages = async ({ chatId, limit = 50, offset = 0 }) => {
-    const token = await AsyncStorage.getItem('token');
-    const response = await axios.get(`http://192.168.0.64:4000/api/chats/${chatId}/messages`, {
-        params: { limit, offset },
-        headers: {
-            Authorization: `Bearer ${token}`
-        }
-    });
-    return response.data;
-}
+		bootstrap();
+	}, []);
 
-const sendMessage = async ({ chatId, content }) => {
-    const token = await AsyncStorage.getItem('token');
-    const response = await axios.post(`http://192.168.0.64:4000/api/chats/${chatId}/messages`,
-        { content },
-        {
-            headers: {
-                Authorization: `Bearer ${token}`
-            }
-        }
-    );
-    return response.data;
-}
+	const setAuthState = useCallback(async ({ token: nextToken, user: nextUser } = {}) => {
+		setToken(nextToken ?? null);
+		setUser(nextUser ?? null);
 
+		try {
+			if (nextToken && nextUser) {
+				await AsyncStorage.multiSet([
+					[STORAGE_KEYS.token, nextToken],
+					[STORAGE_KEYS.user, JSON.stringify(nextUser)],
+				]);
+			} else {
+				await AsyncStorage.multiRemove(Object.values(STORAGE_KEYS));
+			}
+		} catch (error) {
+			console.warn('AUTH_PERSIST_FAILED', error);
+		}
+	}, []);
 
-export const useRegister = () => {
-    const registerMutation = useMutation({
-        mutationFn: register,
-        onSuccess: (data, vars) => {
-            if (vars.onSuccess) {
-                vars.onSuccess(data)
-            }
-        },
-        onError: (err, vars) => {
-            if (vars.onError) {
-                vars.onError(err)
-            }
-        }
-    })
+	const logout = useCallback(async () => {
+		await setAuthState({ token: null, user: null });
+	}, [setAuthState]);
 
-    return registerMutation
-}
+	const value = useMemo(
+		() => ({
+			user,
+			token,
+			isAuthenticated: Boolean(user && token),
+			isBootstrapping,
+			setAuthState,
+			logout,
+		}),
+		[user, token, isBootstrapping, setAuthState, logout],
+	);
 
-export const useLogin = () => {
-    const loginMutation = useMutation({
-        mutationFn: login,
-        onSuccess: (data, vars) => {
-            if (vars.onSuccess) {
-                vars.onSuccess(data)
-            }
-        },
-        onError: (err, vars) => {
-            if (vars.onError) {
-                vars.onError(err)
-            }
-        }
-    })
+	return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
+};
 
-    return loginMutation
-}
+export const useAuth = () => {
+	const context = useContext(AuthContext);
 
-export const useProfile = () => {
-    return useQuery({
-        queryKey: ['profile'],
-        queryFn: getProfile
-    });
-}
+	if (!context) {
+		throw new Error('useAuth must be used inside AuthProvider');
+	}
 
-export const useChats = () => {
-    return useQuery({
-        queryKey: ['chats'],
-        queryFn: getChats
-    });
-}
+	return context;
+};
 
-export const useCreateChat = () => {
-    return useMutation({
-        mutationFn: createChat
-    });
-}
-
-export const useChatDetails = (chatId) => {
-    return useQuery({
-        queryKey: ['chat', chatId],
-        queryFn: () => getChatDetails(chatId),
-        enabled: !!chatId
-    });
-}
-
-export const useChatMessages = (chatId, limit = 50, offset = 0) => {
-    return useQuery({
-        queryKey: ['messages', chatId, limit, offset],
-        queryFn: () => getChatMessages({ chatId, limit, offset }),
-        enabled: !!chatId,
-        refetchInterval: 2000, // Auto-refresh every 2 seconds
-        refetchIntervalInBackground: false
-    });
-}
-
-export const useSendMessage = () => {
-    return useMutation({
-        mutationFn: sendMessage
-    });
-}
+export default useAuth;

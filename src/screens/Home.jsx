@@ -1,259 +1,394 @@
-import { View, Text, StyleSheet, TouchableOpacity, Modal, TextInput, FlatList, Alert, BackHandler } from 'react-native';
-import { useState, useEffect } from 'react';
-import { Ionicons } from '@expo/vector-icons';
-import { useProfile, useChats, useCreateChat } from '../hooks/Auth';
-import AsyncStorage from '@react-native-async-storage/async-storage';
+import React, { useState } from 'react';
+import {
+    ActivityIndicator,
+    Alert,
+    Dimensions,
+    Image,
+    Modal,
+    ScrollView,
+    StyleSheet,
+    Text,
+    TextInput,
+    TouchableOpacity,
+    View,
+} from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import Chat from './Chat';
+import { useQuery } from '@tanstack/react-query';
+import { useAuth } from '../hooks/Auth';
+import { fetchCategories, fetchProducts, createOrder } from '../utils/catalog';
 
-export default function Home({ user, setUser }) {
-    const [profileModalVisible, setProfileModalVisible] = useState(false);
-    const [menuModalVisible, setMenuModalVisible] = useState(false);
-    const [newChatModalVisible, setNewChatModalVisible] = useState(false);
-    const [newChatUsername, setNewChatUsername] = useState('');
-    const [selectedChatId, setSelectedChatId] = useState(null);
-    
-    const { data: profileData } = useProfile();
-    const { data: chatsData, refetch: refetchChats } = useChats();
-    const createChatMutation = useCreateChat();
-    
-    // Handle Android back button - close modals or do nothing (don't exit app)
-    useEffect(() => {
-        const backHandler = BackHandler.addEventListener('hardwareBackPress', () => {
-            if (profileModalVisible) {
-                setProfileModalVisible(false);
-                return true;
-            }
-            if (menuModalVisible) {
-                setMenuModalVisible(false);
-                return true;
-            }
-            if (newChatModalVisible) {
-                setNewChatModalVisible(false);
-                return true;
-            }
-            // If no modal is open, prevent exit (return true)
-            return true;
-        });
-        
-        return () => backHandler.remove();
-    }, [profileModalVisible, menuModalVisible, newChatModalVisible]);
-    
-    const profile = profileData?.data?.user;
-    const chats = chatsData?.data?.chats || [];
+const { width } = Dimensions.get('window');
+const CATEGORY_CARD_SIZE = (width - 48) / 4;
+const PRODUCT_CARD_WIDTH = (width - 48) / 2;
 
-    const handleLogout = async () => {
-        await AsyncStorage.removeItem('token');
-        await AsyncStorage.removeItem('user');
-        setUser(null);
-        setMenuModalVisible(false);
+const categoryColors = [
+    '#FFE4E1', '#E0F7FA', '#FFF3E0', '#E8F5E9',
+    '#FCE4EC', '#E3F2FD', '#FFF8E1', '#F3E5F5',
+];
+
+export default function Home({ navigation }) {
+    const { logout, isAuthenticated, user, token } = useAuth();
+
+    const [orderModalVisible, setOrderModalVisible] = useState(false);
+    const [selectedProduct, setSelectedProduct] = useState(null);
+    const [orderForm, setOrderForm] = useState({
+        deliveryAddress: '',
+        note: '',
+        quantity: 1,
+    });
+    const [submittingOrder, setSubmittingOrder] = useState(false);
+
+    const { data: categoriesData, isFetching: isCategoriesFetching } = useQuery({
+        queryKey: ['categories'],
+        queryFn: fetchCategories,
+    });
+
+    const { data: productsData, isFetching: isProductsFetching } = useQuery({
+        queryKey: ['products'],
+        queryFn: fetchProducts,
+    });
+
+    const categories = categoriesData?.data?.categories ?? [];
+    const products = productsData?.data?.products ?? [];
+
+    const formatPrice = (price) => {
+        return new Intl.NumberFormat('uz-UZ').format(price) + " so'm";
     };
 
-    const handleCreateChat = () => {
-        if (!newChatUsername.trim()) {
-            Alert.alert('Xato', 'Iltimos username kiriting');
+    const handleOrderPress = (product) => {
+        if (!isAuthenticated) {
+            Alert.alert('Diqqat', 'Buyurtma berish uchun tizimga kiring', [
+                { text: 'Bekor', style: 'cancel' },
+                { text: 'Kirish', onPress: () => navigation.navigate('Login') }
+            ]);
+            return;
+        }
+        setSelectedProduct(product);
+        setOrderForm({
+            deliveryAddress: '',
+            note: '',
+            quantity: 1,
+        });
+        setOrderModalVisible(true);
+    };
+
+    const handleSubmitOrder = async () => {
+        if (!orderForm.deliveryAddress.trim()) {
+            Alert.alert('Xato', 'Yetkazib berish manzilini kiriting');
             return;
         }
 
-        createChatMutation.mutate(newChatUsername, {
-            onSuccess: (data) => {
-                if (data.success) {
-                    Alert.alert('Success', data.message || 'Chat yaratildi');
-                    setNewChatUsername('');
-                    setNewChatModalVisible(false);
-                    setMenuModalVisible(false);
-                    refetchChats(); // Refresh chat list
-                } else {
-                    Alert.alert('Xato', data.message || 'Chat yaratilmadi');
-                }
-            },
-            onError: (err) => {
-                Alert.alert('Xato', err.response?.data?.message || 'Foydalanuvchi topilmadi');
+        if (orderForm.quantity < 1) {
+            Alert.alert('Xato', "Mahsulot sonini to'g'ri kiriting");
+            return;
+        }
+
+        try {
+            setSubmittingOrder(true);
+            
+            const orderData = {
+                deliveryAddress: orderForm.deliveryAddress,
+                note: orderForm.note,
+                items: [
+                    {
+                        productId: selectedProduct.id,
+                        quantity: orderForm.quantity,
+                    }
+                ]
+            };
+
+            const response = await createOrder(orderData, token);
+            
+            if (response.success) {
+                Alert.alert('Muvaffaqiyat', 'Buyurtma muvaffaqiyatli berildi!', [
+                    { text: 'OK', onPress: () => {
+                        setOrderModalVisible(false);
+                        setSelectedProduct(null);
+                    }}
+                ]);
             }
-        });
+        } catch (error) {
+            Alert.alert('Xato', error.response?.data?.message || 'Buyurtma berishda xatolik yuz berdi');
+        } finally {
+            setSubmittingOrder(false);
+        }
     };
-
-    const formatTime = (timestamp) => {
-        if (!timestamp) return '';
-        // Parse timestamp as UTC and convert to local time
-        const date = new Date(timestamp.replace(' ', 'T') + 'Z');
-        const hours = date.getHours().toString().padStart(2, '0');
-        const minutes = date.getMinutes().toString().padStart(2, '0');
-        return `${hours}:${minutes}`;
-    };
-
-    const renderChatItem = ({ item }) => {
-        const participants = item.participant_names?.split(',') || [];
-        const usernames = item.participant_usernames?.split(',') || [];
-        
-        // Find the other participant (not current user)
-        const otherParticipantIndex = usernames.findIndex(u => u !== user?.username);
-        const chatName = participants[otherParticipantIndex] || 'Unknown';
-
-        return (
-            <TouchableOpacity 
-                style={styles.chatItem}
-                onPress={() => setSelectedChatId(item.id)}
-            >
-                <View style={styles.chatAvatar}>
-                    <Ionicons name="person-circle" size={50} color="#007AFF" />
-                    
-                </View>
-                <View style={styles.chatContent}>
-                    <View style={styles.chatHeader}>
-                        <Text style={styles.chatName}>{chatName}</Text>
-                        {item.last_message_time && (
-                            <Text style={styles.chatTime}>{formatTime(item.last_message_time)}</Text>
-                        )}
-                    </View>
-                    <Text style={styles.chatLastMessage} numberOfLines={1}>
-                        {item.last_message || 'No messages yet'}
-                    </Text>
-                </View>
-            </TouchableOpacity>
-        );
-    };
-
-    // If chat is selected, show Chat screen
-    if (selectedChatId) {
-        return <Chat chatId={selectedChatId} user={user} onBack={() => setSelectedChatId(null)} />;
-    }
 
     return (
-        <SafeAreaView style={styles.container}>
-            {/* Header */}
+        <SafeAreaView style={styles.safeArea}>
             <View style={styles.header}>
-                <TouchableOpacity 
-                    style={styles.userSection}
-                    onPress={() => setProfileModalVisible(true)}
-                >
-                    <Ionicons name="person-circle" size={40} color="#007AFF" />
-                    <Text style={styles.username}>{user?.username || 'User'}</Text>
-                </TouchableOpacity>
-
-                <TouchableOpacity onPress={() => setMenuModalVisible(true)}>
-                    <Ionicons name="ellipsis-vertical" size={24} color="#333" />
-                </TouchableOpacity>
+                <Text style={styles.headerTitle}>Mebel Do'koni</Text>
+                <View style={styles.headerButtons}>
+                    {isAuthenticated ? (
+                        <>
+                            {user?.role === 'admin' && (
+                                <TouchableOpacity 
+                                    style={styles.adminButton}
+                                    onPress={() => navigation.navigate('AdminPanel')}
+                                >
+                                    <Text style={styles.adminButtonText}>Admin</Text>
+                                </TouchableOpacity>
+                            )}
+                            <TouchableOpacity 
+                                style={styles.logoutButton}
+                                onPress={logout}
+                            >
+                                <Text style={styles.logoutButtonText}>Chiqish</Text>
+                            </TouchableOpacity>
+                        </>
+                    ) : (
+                        <TouchableOpacity 
+                            style={styles.loginButton}
+                            onPress={() => navigation.navigate('Login')}
+                        >
+                            <Text style={styles.loginButtonText}>Kirish</Text>
+                        </TouchableOpacity>
+                    )}
+                </View>
             </View>
 
-            {/* Chat List */}
-            <FlatList
-                data={chats}
-                keyExtractor={(item) => item.id.toString()}
-                renderItem={renderChatItem}
-                ListEmptyComponent={
-                    <View style={styles.emptyContainer}>
-                        <Text style={styles.emptyText}>No chats yet</Text>
-                    </View>
-                }
-            />
+            <ScrollView style={styles.container} showsVerticalScrollIndicator={false}>
+                <View style={styles.section}>
+                    <Text style={styles.sectionTitle}>Kategoriyalar</Text>
+                    {isCategoriesFetching ? (
+                        <ActivityIndicator size="small" color="#2196F3" />
+                    ) : categories.length === 0 ? (
+                        <Text style={styles.emptyText}>Kategoriyalar mavjud emas</Text>
+                    ) : (
+                        <View style={styles.categoriesGrid}>
+                            {categories.map((category, index) => (
+                                <TouchableOpacity
+                                    key={category.id}
+                                    style={[
+                                        styles.categoryCard,
+                                        { backgroundColor: categoryColors[index % categoryColors.length] }
+                                    ]}
+                                    onPress={() => navigation.navigate('CategoryDetails', { categoryId: category.id })}
+                                    activeOpacity={0.7}
+                                >
+                                    {category.image_url ? (
+                                        <Image source={{ uri: category.image_url }} style={styles.categoryImage} />
+                                    ) : (
+                                        <Text style={styles.categoryIcon}>🛋️</Text>
+                                    )}
+                                    <Text style={styles.categoryName} numberOfLines={2}>
+                                        {category.name}
+                                    </Text>
+                                </TouchableOpacity>
+                            ))}
+                        </View>
+                    )}
+                </View>
 
-            {/* Profile Modal */}
+                <View style={styles.section}>
+                    <Text style={styles.sectionTitle}>Barcha e'lonlar</Text>
+                    {isProductsFetching ? (
+                        <ActivityIndicator size="large" color="#2196F3" style={styles.loader} />
+                    ) : products.length === 0 ? (
+                        <View style={styles.emptyState}>
+                            <Text style={styles.emptyText}>Hozircha mahsulotlar mavjud emas</Text>
+                        </View>
+                    ) : (
+                        <View style={styles.productsGrid}>
+                            {products.map((product) => (
+                                <TouchableOpacity 
+                                    key={product.id} 
+                                    style={styles.productCard}
+                                    activeOpacity={0.8}
+                                >
+                                    {product.image_url ? (
+                                        <Image
+                                            source={{ uri: product.image_url }}
+                                            style={styles.productImage}
+                                            resizeMode="cover"
+                                        />
+                                    ) : (
+                                        <View style={styles.productImagePlaceholder}>
+                                            <Text style={styles.placeholderIcon}>🛋️</Text>
+                                        </View>
+                                    )}
+                                    <View style={styles.productInfo}>
+                                        <View style={styles.productHeader}>
+                                            {product.is_featured === 1 && (
+                                                <View style={styles.featuredBadge}>
+                                                    <Text style={styles.featuredText}>★ Tavsiya</Text>
+                                                </View>
+                                            )}
+                                            {product.stock > 0 ? (
+                                                <View style={styles.stockBadge}>
+                                                    <Text style={styles.stockText}>{product.stock} dona</Text>
+                                                </View>
+                                            ) : (
+                                                <View style={styles.outOfStockBadge}>
+                                                    <Text style={styles.outOfStockText}>Tugagan</Text>
+                                                </View>
+                                            )}
+                                        </View>
+                                        
+                                        <Text style={styles.productName} numberOfLines={2}>
+                                            {product.name}
+                                        </Text>
+                                        
+                                        <Text style={styles.productCategory}>
+                                            📂 {product.category_name}
+                                        </Text>
+                                        
+                                        {product.description && (
+                                            <Text style={styles.productDescription} numberOfLines={2}>
+                                                {product.description}
+                                            </Text>
+                                        )}
+                                        
+                                        <View style={styles.productDetails}>
+                                            {product.material && (
+                                                <View style={styles.detailRow}>
+                                                    <Text style={styles.detailLabel}>🪵 Material:</Text>
+                                                    <Text style={styles.detailValue}>{product.material}</Text>
+                                                </View>
+                                            )}
+                                            {product.dimensions && (
+                                                <View style={styles.detailRow}>
+                                                    <Text style={styles.detailLabel}>📏 O'lcham:</Text>
+                                                    <Text style={styles.detailValue}>{product.dimensions}</Text>
+                                                </View>
+                                            )}
+                                        </View>
+                                        
+                                        <View style={styles.priceContainer}>
+                                            <Text style={styles.productPrice}>
+                                                {formatPrice(product.price)}
+                                            </Text>
+                                            <TouchableOpacity 
+                                                style={styles.orderButton}
+                                                onPress={() => handleOrderPress(product)}
+                                                activeOpacity={0.7}
+                                            >
+                                                <Text style={styles.orderButtonText}>Buyurtma</Text>
+                                            </TouchableOpacity>
+                                        </View>
+                                    </View>
+                                </TouchableOpacity>
+                            ))}
+                        </View>
+                    )}
+                </View>
+
+                <View style={styles.bottomPadding} />
+            </ScrollView>
+            
+            {/* Buyurtma berish modali */}
             <Modal
-                visible={profileModalVisible}
-                transparent={true}
+                visible={orderModalVisible}
                 animationType="slide"
-                onRequestClose={() => setProfileModalVisible(false)}
+                transparent={true}
+                onRequestClose={() => setOrderModalVisible(false)}
             >
                 <View style={styles.modalOverlay}>
-                    <View style={styles.modalContent}>
-                        <View style={styles.modalHeader}>
-                            <Text style={styles.modalTitle}>Profile</Text>
-                            <TouchableOpacity onPress={() => setProfileModalVisible(false)}>
-                                <Ionicons name="close" size={24} color="#333" />
-                            </TouchableOpacity>
-                        </View>
-                        
-                        {profile && (
-                            <View style={styles.profileInfo}>
-                              
-                                <View style={styles.profileItem}>
-                                    <Text style={styles.profileLabel}>Username:</Text>
-                                    <Text style={styles.profileValue}>{profile.username}</Text>
+                    <View style={styles.modalContainer}>
+                        <ScrollView showsVerticalScrollIndicator={false}>
+                            <Text style={styles.modalTitle}>Buyurtma berish</Text>
+                            
+                            {selectedProduct && (
+                                <View style={styles.productPreview}>
+                                    {selectedProduct.image_url ? (
+                                        <Image
+                                            source={{ uri: selectedProduct.image_url }}
+                                            style={styles.previewImage}
+                                        />
+                                    ) : (
+                                        <View style={styles.previewImagePlaceholder}>
+                                            <Text style={styles.previewIcon}>🛋️</Text>
+                                        </View>
+                                    )}
+                                    <View style={styles.previewInfo}>
+                                        <Text style={styles.previewName}>{selectedProduct.name}</Text>
+                                        <Text style={styles.previewPrice}>{formatPrice(selectedProduct.price)}</Text>
+                                    </View>
                                 </View>
-                                <View style={styles.profileItem}>
-                                    <Text style={styles.profileLabel}>Name:</Text>
-                                    <Text style={styles.profileValue}>{profile.name}</Text>
-                                </View>
-                                <View style={styles.profileItem}>
-                                    <Text style={styles.profileLabel}>Phone:</Text>
-                                    <Text style={styles.profileValue}>{profile.phone}</Text>
-                                </View>
-                                <View style={styles.profileItem}>
-                                    <Text style={styles.profileLabel}>Created:</Text>
-                                    <Text style={styles.profileValue}>{profile.created_at}</Text>
+                            )}
+                            
+                            <View style={styles.formGroup}>
+                                <Text style={styles.formLabel}>Miqdori *</Text>
+                                <View style={styles.quantityContainer}>
+                                    <TouchableOpacity 
+                                        style={styles.quantityButton}
+                                        onPress={() => setOrderForm({
+                                            ...orderForm,
+                                            quantity: Math.max(1, orderForm.quantity - 1)
+                                        })}
+                                    >
+                                        <Text style={styles.quantityButtonText}>-</Text>
+                                    </TouchableOpacity>
+                                    <Text style={styles.quantityText}>{orderForm.quantity}</Text>
+                                    <TouchableOpacity 
+                                        style={styles.quantityButton}
+                                        onPress={() => setOrderForm({
+                                            ...orderForm,
+                                            quantity: orderForm.quantity + 1
+                                        })}
+                                    >
+                                        <Text style={styles.quantityButtonText}>+</Text>
+                                    </TouchableOpacity>
                                 </View>
                             </View>
-                        )}
-                    </View>
-                </View>
-            </Modal>
-
-            {/* Menu Modal */}
-            <Modal
-                visible={menuModalVisible}
-                transparent={true}
-                animationType="fade"
-                onRequestClose={() => setMenuModalVisible(false)}
-            >
-                <TouchableOpacity 
-                    style={styles.menuOverlay}
-                    activeOpacity={1}
-                    onPress={() => setMenuModalVisible(false)}
-                >
-                    <View style={styles.menuContent}>
-                        <TouchableOpacity 
-                            style={styles.menuItem}
-                            onPress={() => {
-                                setMenuModalVisible(false);
-                                setNewChatModalVisible(true);
-                            }}
-                        >
-                            <Ionicons name="add-circle-outline" size={24} color="#007AFF" />
-                            <Text style={styles.menuItemText}>New Chat</Text>
-                        </TouchableOpacity>
-                        
-                        <TouchableOpacity 
-                            style={styles.menuItem}
-                            onPress={handleLogout}
-                        >
-                            <Ionicons name="log-out-outline" size={24} color="#FF3B30" />
-                            <Text style={[styles.menuItemText, { color: '#FF3B30' }]}>Logout</Text>
-                        </TouchableOpacity>
-                    </View>
-                </TouchableOpacity>
-            </Modal>
-
-            {/* New Chat Modal */}
-            <Modal
-                visible={newChatModalVisible}
-                transparent={true}
-                animationType="slide"
-                onRequestClose={() => setNewChatModalVisible(false)}
-            >
-                <View style={styles.modalOverlay}>
-                    <View style={styles.modalContent}>
-                        <View style={styles.modalHeader}>
-                            <Text style={styles.modalTitle}>New Chat</Text>
-                            <TouchableOpacity onPress={() => setNewChatModalVisible(false)}>
-                                <Ionicons name="close" size={24} color="#333" />
-                            </TouchableOpacity>
-                        </View>
-                        
-                        <TextInput
-                            style={styles.input}
-                            placeholder="Enter username"
-                            value={newChatUsername}
-                            onChangeText={setNewChatUsername}
-                            autoCapitalize="none"
-                        />
-                        
-                        <TouchableOpacity 
-                            style={styles.createButton}
-                            onPress={handleCreateChat}
-                        >
-                            <Text style={styles.createButtonText}>Create Chat</Text>
-                        </TouchableOpacity>
+                            
+                            <View style={styles.formGroup}>
+                                <Text style={styles.formLabel}>Yetkazib berish manzili *</Text>
+                                <TextInput
+                                    style={styles.textInput}
+                                    placeholder="Manzilni kiriting"
+                                    value={orderForm.deliveryAddress}
+                                    onChangeText={(text) => setOrderForm({
+                                        ...orderForm,
+                                        deliveryAddress: text
+                                    })}
+                                    multiline
+                                />
+                            </View>
+                            
+                            <View style={styles.formGroup}>
+                                <Text style={styles.formLabel}>Eslatma (ixtiyoriy)</Text>
+                                <TextInput
+                                    style={styles.textInput}
+                                    placeholder="Qo'shimcha ma'lumot"
+                                    value={orderForm.note}
+                                    onChangeText={(text) => setOrderForm({
+                                        ...orderForm,
+                                        note: text
+                                    })}
+                                    multiline
+                                />
+                            </View>
+                            
+                            {selectedProduct && (
+                                <View style={styles.totalContainer}>
+                                    <Text style={styles.totalLabel}>Jami narx:</Text>
+                                    <Text style={styles.totalPrice}>
+                                        {formatPrice(selectedProduct.price * orderForm.quantity)}
+                                    </Text>
+                                </View>
+                            )}
+                            
+                            <View style={styles.modalButtons}>
+                                <TouchableOpacity 
+                                    style={styles.cancelButton}
+                                    onPress={() => setOrderModalVisible(false)}
+                                >
+                                    <Text style={styles.cancelButtonText}>Bekor</Text>
+                                </TouchableOpacity>
+                                <TouchableOpacity 
+                                    style={styles.submitButton}
+                                    onPress={handleSubmitOrder}
+                                    disabled={submittingOrder}
+                                >
+                                    {submittingOrder ? (
+                                        <ActivityIndicator size="small" color="#fff" />
+                                    ) : (
+                                        <Text style={styles.submitButtonText}>Buyurtma berish</Text>
+                                    )}
+                                </TouchableOpacity>
+                            </View>
+                        </ScrollView>
                     </View>
                 </View>
             </Modal>
@@ -262,155 +397,408 @@ export default function Home({ user, setUser }) {
 }
 
 const styles = StyleSheet.create({
-    container: {
+    safeArea: {
         flex: 1,
-        backgroundColor: '#fff',
+        backgroundColor: '#f8f9fa',
     },
     header: {
         flexDirection: 'row',
         justifyContent: 'space-between',
         alignItems: 'center',
-        padding: 15,
+        paddingHorizontal: 16,
+        paddingVertical: 12,
+        backgroundColor: '#fff',
         borderBottomWidth: 1,
-        borderBottomColor: '#e0e0e0',
-        marginTop:30,
+        borderBottomColor: '#eee',
     },
-    userSection: {
+    headerTitle: {
+        fontSize: 20,
+        fontWeight: 'bold',
+        color: '#1a1a1a',
+    },
+    headerButtons: {
         flexDirection: 'row',
-        alignItems: 'center',
-        gap: 10,
+        gap: 8,
     },
-    username: {
-        fontSize: 16,
+    adminButton: {
+        backgroundColor: '#2196F3',
+        paddingHorizontal: 12,
+        paddingVertical: 6,
+        borderRadius: 6,
+    },
+    adminButtonText: {
+        color: '#fff',
         fontWeight: '600',
-        color: '#333',
+        fontSize: 13,
     },
-    chatItem: {
-        flexDirection: 'row',
-        padding: 15,
-        borderBottomWidth: 1,
-        borderBottomColor: '#e0e0e0',
+    logoutButton: {
+        backgroundColor: '#f5f5f5',
+        paddingHorizontal: 12,
+        paddingVertical: 6,
+        borderRadius: 6,
     },
-    chatAvatar: {
-        marginRight: 15,
+    logoutButtonText: {
+        color: '#dc2626',
+        fontWeight: '600',
+        fontSize: 13,
     },
-    chatContent: {
+    loginButton: {
+        backgroundColor: '#1a1a1a',
+        paddingHorizontal: 16,
+        paddingVertical: 8,
+        borderRadius: 6,
+    },
+    loginButtonText: {
+        color: '#fff',
+        fontWeight: '600',
+        fontSize: 13,
+    },
+    container: {
         flex: 1,
     },
-    chatHeader: {
+    section: {
+        padding: 16,
+    },
+    sectionTitle: {
+        fontSize: 18,
+        fontWeight: 'bold',
+        color: '#1a1a1a',
+        marginBottom: 12,
+    },
+    categoriesGrid: {
+        flexDirection: 'row',
+        flexWrap: 'wrap',
+        gap: 8,
+    },
+    categoryCard: {
+        width: CATEGORY_CARD_SIZE,
+        height: CATEGORY_CARD_SIZE,
+        borderRadius: 12,
+        padding: 8,
+        alignItems: 'center',
+        justifyContent: 'center',
+    },
+    categoryIcon: {
+        fontSize: 24,
+        marginBottom: 4,
+    },
+    categoryImage: {
+        width: 36,
+        height: 36,
+        borderRadius: 8,
+        marginBottom: 4,
+    },
+    categoryName: {
+        fontSize: 11,
+        fontWeight: '600',
+        color: '#333',
+        textAlign: 'center',
+    },
+    productsGrid: {
+        flexDirection: 'row',
+        flexWrap: 'wrap',
+        gap: 12,
+    },
+    productCard: {
+        width: PRODUCT_CARD_WIDTH,
+        backgroundColor: '#fff',
+        borderRadius: 12,
+        overflow: 'hidden',
+        shadowColor: '#000',
+        shadowOffset: { width: 0, height: 2 },
+        shadowOpacity: 0.08,
+        shadowRadius: 8,
+        elevation: 2,
+        marginBottom: 8,
+    },
+    productImage: {
+        width: '100%',
+        height: 140,
+        backgroundColor: '#f0f0f0',
+    },
+    productImagePlaceholder: {
+        width: '100%',
+        height: 140,
+        backgroundColor: '#f5f5f5',
+        alignItems: 'center',
+        justifyContent: 'center',
+    },
+    placeholderIcon: {
+        fontSize: 40,
+        opacity: 0.5,
+    },
+    productInfo: {
+        padding: 12,
+    },
+    productHeader: {
         flexDirection: 'row',
         justifyContent: 'space-between',
-        marginBottom: 5,
+        alignItems: 'flex-start',
+        marginBottom: 6,
+        flexWrap: 'wrap',
+        gap: 4,
     },
-    chatName: {
-        fontSize: 16,
+    featuredBadge: {
+        backgroundColor: '#FFF3E0',
+        paddingHorizontal: 6,
+        paddingVertical: 2,
+        borderRadius: 4,
+    },
+    featuredText: {
+        color: '#FF9800',
+        fontSize: 10,
         fontWeight: '600',
-        color: '#333',
     },
-    chatTime: {
-        fontSize: 12,
-        color: '#999',
+    stockBadge: {
+        backgroundColor: '#E8F5E9',
+        paddingHorizontal: 6,
+        paddingVertical: 2,
+        borderRadius: 4,
     },
-    chatLastMessage: {
+    stockText: {
+        color: '#4CAF50',
+        fontSize: 10,
+        fontWeight: '600',
+    },
+    outOfStockBadge: {
+        backgroundColor: '#FFEBEE',
+        paddingHorizontal: 6,
+        paddingVertical: 2,
+        borderRadius: 4,
+    },
+    outOfStockText: {
+        color: '#F44336',
+        fontSize: 10,
+        fontWeight: '600',
+    },
+    productName: {
         fontSize: 14,
+        fontWeight: '600',
+        color: '#1a1a1a',
+        marginBottom: 4,
+        lineHeight: 18,
+    },
+    productCategory: {
+        fontSize: 11,
         color: '#666',
+        marginBottom: 6,
     },
-    emptyContainer: {
-        flex: 1,
-        justifyContent: 'center',
+    productDescription: {
+        fontSize: 12,
+        color: '#777',
+        marginBottom: 8,
+        lineHeight: 16,
+        fontStyle: 'italic',
+    },
+    productDetails: {
+        marginBottom: 10,
+    },
+    detailRow: {
+        flexDirection: 'row',
         alignItems: 'center',
-        marginTop: 50,
+        marginBottom: 3,
+        flexWrap: 'wrap',
     },
-    emptyText: {
-        fontSize: 16,
-        color: '#999',
+    detailLabel: {
+        fontSize: 11,
+        color: '#666',
+        fontWeight: '500',
+        marginRight: 4,
     },
+    detailValue: {
+        fontSize: 11,
+        color: '#444',
+        flex: 1,
+    },
+    priceContainer: {
+        borderTopWidth: 1,
+        borderTopColor: '#f0f0f0',
+        paddingTop: 8,
+        marginTop: 4,
+    },
+    productPrice: {
+        fontSize: 15,
+        fontWeight: 'bold',
+        color: '#4CAF50',
+        textAlign: 'center',
+        marginBottom: 8,
+    },
+    orderButton: {
+        backgroundColor: '#2196F3',
+        paddingVertical: 8,
+        paddingHorizontal: 12,
+        borderRadius: 6,
+        alignItems: 'center',
+    },
+    orderButtonText: {
+        color: '#fff',
+        fontWeight: '600',
+        fontSize: 13,
+    },
+    // Modal styles
     modalOverlay: {
         flex: 1,
         backgroundColor: 'rgba(0,0,0,0.5)',
-        justifyContent: 'center',
-        alignItems: 'center',
+        justifyContent: 'flex-end',
     },
-    modalContent: {
+    modalContainer: {
         backgroundColor: '#fff',
-        borderRadius: 12,
+        borderTopLeftRadius: 20,
+        borderTopRightRadius: 20,
         padding: 20,
-        width: '90%',
-        maxWidth: 400,
-    },
-    modalHeader: {
-        flexDirection: 'row',
-        justifyContent: 'space-between',
-        alignItems: 'center',
-        marginBottom: 20,
+        maxHeight: '85%',
     },
     modalTitle: {
         fontSize: 20,
         fontWeight: 'bold',
+        color: '#1a1a1a',
+        textAlign: 'center',
+        marginBottom: 20,
+    },
+    productPreview: {
+        flexDirection: 'row',
+        backgroundColor: '#f8f9fa',
+        borderRadius: 12,
+        padding: 12,
+        marginBottom: 20,
+    },
+    previewImage: {
+        width: 60,
+        height: 60,
+        borderRadius: 8,
+        marginRight: 12,
+    },
+    previewImagePlaceholder: {
+        width: 60,
+        height: 60,
+        borderRadius: 8,
+        backgroundColor: '#e0e0e0',
+        alignItems: 'center',
+        justifyContent: 'center',
+        marginRight: 12,
+    },
+    previewIcon: {
+        fontSize: 24,
+    },
+    previewInfo: {
+        flex: 1,
+        justifyContent: 'center',
+    },
+    previewName: {
+        fontSize: 16,
+        fontWeight: '600',
+        color: '#1a1a1a',
+        marginBottom: 4,
+    },
+    previewPrice: {
+        fontSize: 14,
+        color: '#4CAF50',
+        fontWeight: '600',
+    },
+    formGroup: {
+        marginBottom: 16,
+    },
+    formLabel: {
+        fontSize: 14,
+        fontWeight: '600',
+        color: '#333',
+        marginBottom: 8,
+    },
+    textInput: {
+        borderWidth: 1,
+        borderColor: '#e0e0e0',
+        borderRadius: 8,
+        padding: 12,
+        fontSize: 15,
+        backgroundColor: '#fafafa',
+        textAlignVertical: 'top',
+    },
+    quantityContainer: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        alignSelf: 'flex-start',
+    },
+    quantityButton: {
+        width: 36,
+        height: 36,
+        borderRadius: 18,
+        backgroundColor: '#e0e0e0',
+        alignItems: 'center',
+        justifyContent: 'center',
+    },
+    quantityButtonText: {
+        fontSize: 18,
+        fontWeight: 'bold',
         color: '#333',
     },
-    profileInfo: {
-        gap: 15,
+    quantityText: {
+        fontSize: 16,
+        fontWeight: '600',
+        color: '#1a1a1a',
+        marginHorizontal: 16,
+        minWidth: 30,
+        textAlign: 'center',
     },
-    profileItem: {
+    totalContainer: {
         flexDirection: 'row',
         justifyContent: 'space-between',
+        alignItems: 'center',
+        backgroundColor: '#f0f8ff',
+        padding: 12,
+        borderRadius: 8,
+        marginBottom: 20,
     },
-    profileLabel: {
+    totalLabel: {
+        fontSize: 16,
+        fontWeight: '600',
+        color: '#333',
+    },
+    totalPrice: {
+        fontSize: 18,
+        fontWeight: 'bold',
+        color: '#4CAF50',
+    },
+    modalButtons: {
+        flexDirection: 'row',
+        gap: 12,
+    },
+    cancelButton: {
+        flex: 1,
+        backgroundColor: '#f0f0f0',
+        paddingVertical: 12,
+        borderRadius: 8,
+        alignItems: 'center',
+    },
+    cancelButtonText: {
         fontSize: 16,
         fontWeight: '600',
         color: '#666',
     },
-    profileValue: {
-        fontSize: 16,
-        color: '#333',
-    },
-    menuOverlay: {
+    submitButton: {
         flex: 1,
-        backgroundColor: 'rgba(0,0,0,0.3)',
-        justifyContent: 'flex-start',
-        alignItems: 'flex-end',
-    },
-    menuContent: {
-        backgroundColor: '#fff',
-        borderRadius: 8,
-        marginTop: 60,
-        marginRight: 15,
-        minWidth: 200,
-        shadowColor: '#000',
-        shadowOffset: { width: 0, height: 2 },
-        shadowOpacity: 0.25,
-        shadowRadius: 3.84,
-        elevation: 5,
-    },
-    menuItem: {
-        flexDirection: 'row',
-        alignItems: 'center',
-        padding: 15,
-        gap: 10,
-    },
-    menuItemText: {
-        fontSize: 16,
-        color: '#333',
-    },
-    input: {
-        borderWidth: 1,
-        borderColor: '#ddd',
-        borderRadius: 8,
-        padding: 15,
-        marginBottom: 15,
-        fontSize: 16,
-        backgroundColor: '#f9f9f9',
-    },
-    createButton: {
-        backgroundColor: '#007AFF',
-        padding: 15,
+        backgroundColor: '#4CAF50',
+        paddingVertical: 12,
         borderRadius: 8,
         alignItems: 'center',
     },
-    createButtonText: {
+    submitButtonText: {
+        fontSize: 16,
+        fontWeight: '600',
         color: '#fff',
-        fontSize: 16,
-        fontWeight: 'bold',
+    },
+    loader: {
+        marginTop: 20,
+    },
+    emptyState: {
+        alignItems: 'center',
+        padding: 20,
+    },
+    emptyText: {
+        color: '#999',
+        fontSize: 14,
+    },
+    bottomPadding: {
+        height: 20,
     },
 });
+
